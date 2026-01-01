@@ -1,0 +1,73 @@
+name: vaultx
+
+services:
+  api:
+    build: .
+    ports:
+      - '3000:3000'
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://vaultx:vaultx@postgres:5432/vaultx?schema=public
+      JWT_SECRET: local-development-secret-change-me-in-production
+      JWT_EXPIRES_IN: 1h
+      AWS_REGION: us-east-1
+      S3_BUCKET: vaultx-storage
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      S3_ENDPOINT: http://minio:9000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    # Apply migrations before serving; the API is useless against an empty schema.
+    command: sh -c "npx prisma migrate deploy && node src/server.js"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vaultx
+      POSTGRES_PASSWORD: vaultx
+      POSTGRES_DB: vaultx
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U vaultx -d vaultx']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # S3-compatible storage so the stack runs end-to-end without an AWS account.
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - '9000:9000'
+      - '9001:9001'
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "
+      mc alias set local http://minio:9000 minioadmin minioadmin &&
+      mc mb --ignore-existing local/vaultx-storage &&
+      echo 'bucket ready'
+      "
+
+volumes:
+  pgdata:
+  miniodata:
